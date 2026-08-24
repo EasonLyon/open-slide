@@ -1,5 +1,13 @@
 # @open-slide/core
 
+## 1.19.2
+
+### Patch Changes
+
+- [#416](https://github.com/1weiho/open-slide/pull/416) [`663c957`](https://github.com/1weiho/open-slide/commit/663c9578aa00c1107a1b697f79d96ec0a6d471d6) Thanks [@1weiho](https://github.com/1weiho)! - Clean up the runtime: drop unused theme tokens, locale keys, and dead code, consolidate duplicated internal helpers, serve the bundled Geist webfont in dev when the package resolves outside the project directory, and write a valid `DesignSystem` import when saving a design to a slide whose `@open-slide/core` import is type-only.
+
+- [#417](https://github.com/1weiho/open-slide/pull/417) [`329d83c`](https://github.com/1weiho/open-slide/commit/329d83ca43a2f5363788b2e14e8c437d2ec48a1f) Thanks [@1weiho](https://github.com/1weiho)! - Redesign the viewer chrome: an inset shell with elevated content cards replaces structural borders, the sidebar gains a brand mark, command search field, and footer controls, system views use line icons, page headers are compact, micro-interactions are refined, and the slide card actions menu opens when clicked.
+
 ## 1.19.1
 
 ### Patch Changes
