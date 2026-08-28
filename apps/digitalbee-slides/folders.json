@@ -1,0 +1,72 @@
+{
+  "folders": [
+    {
+      "id": "f-dbee0001",
+      "name": "Pitch Decks",
+      "icon": {
+        "type": "color",
+        "value": "#F6C900"
+      }
+    },
+    {
+      "id": "f-dbee0002",
+      "name": "AI UGC",
+      "icon": {
+        "type": "color",
+        "value": "#B7A5FF"
+      },
+      "parentId": "f-dbee0001"
+    },
+    {
+      "id": "f-dbee0003",
+      "name": "Template Library",
+      "icon": { "type": "color", "value": "#111111" }
+    },
+    {
+      "id": "f-dbee0004",
+      "name": "Getting Started",
+      "icon": { "type": "color", "value": "#F6C900" },
+      "parentId": "f-dbee0003"
+    },
+    {
+      "id": "f-dbee0005",
+      "name": "Motion & Interaction",
+      "icon": { "type": "color", "value": "#B7A5FF" },
+      "parentId": "f-dbee0003"
+    },
+    {
+      "id": "f-dbee0006",
+      "name": "Product & Technology",
+      "icon": { "type": "color", "value": "#73D6A5" },
+      "parentId": "f-dbee0003"
+    },
+    {
+      "id": "f-dbee0007",
+      "name": "Showcases & Design",
+      "icon": { "type": "color", "value": "#FF9F7A" },
+      "parentId": "f-dbee0003"
+    }
+  ],
+  "assignments": {
+    "digitalbee-ai-ugc": "f-dbee0002",
+    "open-slide-on-replit": "f-dbee0004",
+    "open-slide-anatomy": "f-dbee0004",
+    "image-placeholder-demo": "f-dbee0004",
+    "morph-demo": "f-dbee0005",
+    "morph-messages": "f-dbee0005",
+    "steps-in-motion": "f-dbee0005",
+    "build-on-reveal": "f-dbee0005",
+    "slide-transitions": "f-dbee0005",
+    "slide-transitions-maximal": "f-dbee0005",
+    "open-slide-launch": "f-dbee0005",
+    "vercel-ai-sdk": "f-dbee0006",
+    "nextjs-ppr-cache": "f-dbee0006",
+    "raycast-api": "f-dbee0006",
+    "claude-code-intro": "f-dbee0006",
+    "harness-engineering": "f-dbee0006",
+    "llm-fundamentals": "f-dbee0006",
+    "ssh-explained": "f-dbee0006",
+    "vercel-labs-2026": "f-dbee0007",
+    "material-design-2014": "f-dbee0007"
+  }
+}

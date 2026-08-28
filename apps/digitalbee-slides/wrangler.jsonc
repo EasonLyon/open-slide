@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "digital-bee-slide",
+  "pages_build_output_dir": "./dist",
+  "compatibility_date": "2026-08-21",
+  "vars": {
+    "ACCESS_TEAM_DOMAIN": "lt-paid-media.cloudflareaccess.com",
+    "ACCESS_AUD": "344281c8ada19109c28374e7585c80dea8235b879067e0d57a017d514f9b99a5,96144aee88248d1d483d70311b93231b31163006e128d581a4da7d7a8186eabb"
+  },
+  "d1_databases": [
+    {
+      "binding": "SLIDES_DB",
+      "database_name": "digitalbee-slides-production",
+      "database_id": "52dc7139-8c00-42d1-b20f-cfb17876e4a4",
+      "preview_database_id": "7c947833-e935-4484-b782-31fd57fe28a1",
+      "migrations_dir": "./migrations"
+    }
+  ]
+}
