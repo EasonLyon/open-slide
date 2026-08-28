@@ -23,6 +23,7 @@ export const ja: Locale = {
     undo: '元に戻す',
     redo: 'やり直す',
     selected: '選択中',
+    logout: 'ログアウト',
   },
 
   notFound: {
@@ -93,6 +94,20 @@ export const ja: Locale = {
     toastFolderDeleteFailed: 'フォルダの削除に失敗しました',
     toastFolderReorderFailed: 'フォルダの並び替えに失敗しました',
     pickIcon: 'アイコンを選択',
+    collapseSidebar: 'ナビゲーションを折りたたむ',
+    expandSidebar: 'ナビゲーションを展開',
+    manageFolders: 'フォルダーを管理',
+    manageFoldersDescription: '共有ライブラリのフォルダーを作成、整理、移動します。',
+    newRootFolder: '新しいルートフォルダー',
+    newSubfolder: '新しいサブフォルダー',
+    editFolder: 'フォルダーを編集',
+    parentFolder: '親フォルダー',
+    rootLibrary: 'ライブラリのルート',
+    moveFolderHint: 'フォルダーを別のフォルダーへドラッグして入れ子にします。',
+    folderNotEmpty: '削除する前にスライドとサブフォルダーを移動してください。',
+    deleteFolderConfirm: 'この空のフォルダーを削除しますか？',
+    duplicateFolderName: '同じ名前のフォルダーが既にあります。',
+    folderConflict: '別のセッションでライブラリが変更されました。最新版に更新しました。',
   },
 
   slide: {
@@ -106,6 +121,11 @@ export const ja: Locale = {
     backToHome: 'ホームへ戻る',
     download: 'ダウンロード',
     copyLink: 'リンクをコピー',
+    shareQr: 'プレゼンテーションQRを共有',
+    shareQrHint:
+      'スキャンすると現在のページがプレゼンテーションモードで開きます。クリックしてQRをコピーできます。',
+    toastQrCopySuccess: 'QRコードをクリップボードにコピーしました',
+    toastQrCopyFallback: '画像をコピーできないため、プレゼンテーションのリンクをコピーしました。',
     moreActions: 'その他の操作',
     toastCopyLinkSuccess: 'リンクをクリップボードにコピーしました',
     toastCopyLinkFailed: 'リンクのコピーに失敗しました',

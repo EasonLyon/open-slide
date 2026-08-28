@@ -1,7 +1,8 @@
-import { Menu } from 'lucide-react';
-import { useCallback, useMemo, useState } from 'react';
+import { Menu, Settings2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Outlet, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
+import { BrandLogo } from '@/components/brand-logo';
 import { LanguageToggle } from '@/components/language-toggle';
 import { ThemeToggle } from '@/components/theme-toggle';
 import {
@@ -10,13 +11,16 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { GLOBAL_ASSET_SCOPE, useAssets } from '@/lib/assets';
+import { useAssets } from '@/lib/assets';
+import { canManageFolders, capabilities } from '@/lib/capabilities';
+import { foldersAt, folderTreeCount } from '@/lib/folder-tree';
 import { useFolders } from '@/lib/folders';
 import { format, useLocale } from '@/lib/use-locale';
-import { cn, pad2 } from '@/lib/utils';
+import { cn } from '@/lib/utils';
 import { CommandMenuTrigger } from '../components/command/command-menu';
 import { HomeCommandMenu } from '../components/command/home-command-menu';
-import { SystemViewIcon } from '../components/sidebar/folder-item';
+import { FolderIconChip } from '../components/sidebar/folder-item';
+import { FolderManagerDialog } from '../components/sidebar/folder-manager-dialog';
 import { ALL_SLIDES_ID, ASSETS_ID, Sidebar, THEMES_ID } from '../components/sidebar/sidebar';
 import type { FoldersManifest } from '../lib/sdk';
 import { slideIds } from '../lib/slides';
@@ -62,9 +66,16 @@ export function HomeShell() {
   const [searchParams] = useSearchParams();
   const t = useLocale();
 
+  useEffect(() => {
+    const notify = () => toast.info(t.home.folderConflict);
+    window.addEventListener('open-slide:folder-conflict', notify);
+    return () => window.removeEventListener('open-slide:folder-conflict', notify);
+  }, [t.home.folderConflict]);
+
   const selectedId = pathToSelectedId(location.pathname, searchParams);
 
   const [commandOpen, setCommandOpen] = useState(false);
+  const [mobileManagerOpen, setMobileManagerOpen] = useState(false);
   const openCommandMenu = useCallback(() => setCommandOpen(true), []);
 
   const [titleMap, setTitleMap] = useState<Record<string, string>>({});
@@ -84,8 +95,8 @@ export function HomeShell() {
     [navigate],
   );
 
-  const { assets: globalAssets } = useAssets(GLOBAL_ASSET_SCOPE);
-  const isAssetsRoute = selectedId === ASSETS_ID;
+  const { assets: libraryAssets } = useAssets(capabilities.sourceEditing ? '@global' : '@library');
+  const isAssetsRoute = location.pathname === '/assets';
 
   const { draftSlides, slidesByFolder } = useMemo(() => {
     const byFolder: Record<string, string[]> = {};
@@ -103,8 +114,26 @@ export function HomeShell() {
     return { draftSlides: draft, slidesByFolder: byFolder };
   }, [manifest]);
 
-  const countFor = (folderId: string | null) =>
-    folderId === null ? draftSlides.length : (slidesByFolder[folderId]?.length ?? 0);
+  const countFor = useCallback(
+    (folderId: string | null) =>
+      folderId === null
+        ? draftSlides.length
+        : folderTreeCount(manifest.folders, slidesByFolder, folderId),
+    [draftSlides.length, manifest.folders, slidesByFolder],
+  );
+
+  const mobileFolders = useMemo(() => {
+    const rows: Array<{ folder: (typeof manifest.folders)[number]; depth: number }> = [];
+    const visit = (parentId: string | null, depth: number) => {
+      for (const folder of foldersAt(manifest.folders, parentId)) {
+        if (countFor(folder.id) === 0) continue;
+        rows.push({ folder, depth });
+        visit(folder.id, depth + 1);
+      }
+    };
+    visit(null, 0);
+    return rows;
+  }, [manifest.folders, countFor]);
 
   const moveSlideWithToast = useCallback(
     async (slideId: string, folderId: string | null) => {
@@ -140,19 +169,19 @@ export function HomeShell() {
   };
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-sidebar text-foreground">
+    <div className="flex h-dvh overflow-hidden bg-background text-foreground">
       <div className="hidden md:block">
         <Sidebar
           folders={manifest.folders}
           countFor={countFor}
           allCount={slideIds.length}
           themesCount={themeRegistry.length}
-          assetsCount={globalAssets.length}
+          assetsCount={libraryAssets.length}
+          assignments={manifest.assignments}
           selectedId={selectedId}
           onSelect={selectFolder}
-          onCreate={(name, icon) => create(name, icon)}
-          onRename={(id, name) => update(id, { name })}
-          onChangeIcon={(id, icon) => update(id, { icon })}
+          onCreate={(name, icon, parentId) => create(name, icon, parentId)}
+          onUpdate={(id, patch) => update(id, patch)}
           onDelete={async (id) => {
             const name = manifest.folders.find((f) => f.id === id)?.name ?? id;
             if (selectedId === id) selectFolder(ALL_SLIDES_ID);
@@ -166,9 +195,9 @@ export function HomeShell() {
           onOpenCommandMenu={openCommandMenu}
           onDropToFolder={(folderId, slideId) => moveSlideWithToast(slideId, folderId)}
           onDropToDraft={(slideId) => moveSlideWithToast(slideId, null)}
-          onReorder={async (ids) => {
+          onReorder={async (parentId, ids) => {
             try {
-              await reorder(ids);
+              await reorder(parentId, ids);
             } catch {
               toast.error(t.home.toastFolderReorderFailed);
             }
@@ -176,80 +205,114 @@ export function HomeShell() {
         />
       </div>
 
-      <div className="relative flex min-w-0 flex-1 flex-col md:py-2 md:pr-2">
-        <div className="relative flex min-w-0 flex-1 flex-col overflow-y-auto bg-background md:rounded-[10px] md:shadow-edge md:ring-1 md:ring-foreground/[0.06]">
-          <div className="flex items-center justify-between border-b border-hairline bg-sidebar px-4 py-3 md:hidden">
-            <h1 className="font-heading text-lg font-bold tracking-tight">{t.home.appTitle}</h1>
-            <div className="-mr-1.5 flex items-center gap-0.5">
-              <CommandMenuTrigger onClick={openCommandMenu} />
-              <LanguageToggle />
-              <ThemeToggle />
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <button
-                      type="button"
-                      aria-label={t.home.menu}
-                      className="flex size-8 items-center justify-center rounded-[6px] text-muted-foreground outline-none transition-[background-color,color,scale] duration-100 hover:bg-muted hover:text-foreground active:scale-95 focus-visible:ring-2 focus-visible:ring-ring/30 aria-expanded:bg-muted aria-expanded:text-foreground"
-                    >
-                      <Menu className="size-4" />
-                    </button>
-                  }
-                />
-                <DropdownMenuContent align="end" className="min-w-[200px]">
-                  <DropdownMenuItem
-                    onClick={() => selectFolder(ALL_SLIDES_ID)}
-                    className={cn(
-                      selectedId !== THEMES_ID &&
-                        selectedId !== ASSETS_ID &&
-                        'bg-muted text-foreground',
-                    )}
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-y-auto bg-canvas">
+        <div className="flex items-center justify-between border-b border-hairline bg-sidebar px-4 py-3 md:hidden">
+          <BrandLogo />
+          <div className="-mr-1.5 flex items-center gap-0.5">
+            {capabilities.sourceEditing && <CommandMenuTrigger onClick={openCommandMenu} />}
+            <LanguageToggle />
+            <ThemeToggle />
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={t.home.menu}
+                    className="flex size-8 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground"
                   >
-                    <SystemViewIcon kind="all" className="text-muted-foreground" />
-                    <span className="flex-1 truncate">{t.home.slides}</span>
-                    <span className="folio">{pad2(slideIds.length)}</span>
+                    <Menu className="size-4" />
+                  </button>
+                }
+              />
+              <DropdownMenuContent align="end" className="min-w-[200px]">
+                <DropdownMenuItem
+                  onClick={() => selectFolder(ALL_SLIDES_ID)}
+                  className={cn(
+                    selectedId !== THEMES_ID &&
+                      selectedId !== ASSETS_ID &&
+                      'bg-muted text-foreground',
+                  )}
+                >
+                  <FolderIconChip icon={{ type: 'emoji', value: '🎞️' }} />
+                  <span className="flex-1 truncate">{t.home.slides}</span>
+                  <span className="folio">{slideIds.length.toString().padStart(2, '0')}</span>
+                </DropdownMenuItem>
+                {mobileFolders.map(({ folder, depth }) => (
+                  <DropdownMenuItem
+                    key={folder.id}
+                    onClick={() => selectFolder(folder.id)}
+                    className={cn(selectedId === folder.id && 'bg-muted text-foreground')}
+                    style={{ paddingLeft: `${8 + depth * 16}px` }}
+                  >
+                    <FolderIconChip icon={folder.icon} />
+                    <span className="flex-1 truncate">{folder.name}</span>
+                    <span className="folio">{countFor(folder.id).toString().padStart(2, '0')}</span>
                   </DropdownMenuItem>
+                ))}
+                {capabilities.themes && (
                   <DropdownMenuItem
                     onClick={() => selectFolder(THEMES_ID)}
                     className={cn(selectedId === THEMES_ID && 'bg-muted text-foreground')}
                   >
-                    <SystemViewIcon kind="themes" className="text-muted-foreground" />
+                    <FolderIconChip icon={{ type: 'emoji', value: '🎨' }} />
                     <span className="flex-1 truncate">{t.home.themes}</span>
-                    <span className="folio">{pad2(themeRegistry.length)}</span>
+                    <span className="folio">
+                      {themeRegistry.length.toString().padStart(2, '0')}
+                    </span>
                   </DropdownMenuItem>
-                  {import.meta.env.DEV && (
-                    <DropdownMenuItem
-                      onClick={() => selectFolder(ASSETS_ID)}
-                      className={cn(selectedId === ASSETS_ID && 'bg-muted text-foreground')}
-                    >
-                      <SystemViewIcon kind="assets" className="text-muted-foreground" />
-                      <span className="flex-1 truncate">{t.home.assets}</span>
-                      <span className="folio">{pad2(globalAssets.length)}</span>
-                    </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
+                )}
+                {capabilities.assets && (
+                  <DropdownMenuItem
+                    onClick={() => selectFolder(ASSETS_ID)}
+                    className={cn(selectedId === ASSETS_ID && 'bg-muted text-foreground')}
+                  >
+                    <FolderIconChip icon={{ type: 'emoji', value: '🗂️' }} />
+                    <span className="flex-1 truncate">{t.home.assets}</span>
+                    <span className="folio">
+                      {libraryAssets.length.toString().padStart(2, '0')}
+                    </span>
+                  </DropdownMenuItem>
+                )}
+                {canManageFolders && (
+                  <DropdownMenuItem onClick={() => setMobileManagerOpen(true)}>
+                    <Settings2 />
+                    <span>{t.home.manageFolders}</span>
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
+        </div>
 
-          <div
-            className={cn(
-              isAssetsRoute
-                ? 'flex min-h-0 flex-1 flex-col'
-                : 'mx-auto w-full max-w-[1180px] px-5 py-8 md:px-10 md:py-12',
-            )}
-          >
-            <Outlet context={ctx} />
-          </div>
+        <div
+          className={cn(
+            isAssetsRoute
+              ? 'flex min-h-0 flex-1 flex-col'
+              : 'mx-auto w-full max-w-[1180px] px-5 py-8 md:px-10 md:py-12',
+          )}
+        >
+          <Outlet context={ctx} />
         </div>
       </div>
 
-      <HomeCommandMenu
-        open={commandOpen}
-        onOpenChange={setCommandOpen}
+      {capabilities.sourceEditing && (
+        <HomeCommandMenu
+          open={commandOpen}
+          onOpenChange={setCommandOpen}
+          folders={manifest.folders}
+          titleMap={titleMap}
+          onSelectView={selectFolder}
+        />
+      )}
+      <FolderManagerDialog
+        open={mobileManagerOpen}
+        onOpenChange={setMobileManagerOpen}
         folders={manifest.folders}
-        titleMap={titleMap}
-        onSelectView={selectFolder}
+        assignments={manifest.assignments}
+        onCreate={(name, icon, parentId) => create(name, icon, parentId)}
+        onUpdate={(id, patch) => update(id, patch)}
+        onDelete={remove}
+        onReorder={reorder}
       />
     </div>
   );

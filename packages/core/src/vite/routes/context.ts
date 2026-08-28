@@ -18,6 +18,7 @@ export type ApiPluginOptions = {
   userCwd: string;
   slidesDir?: string;
   assetsDir?: string;
+  foldersFile?: string;
   coreVersion: string;
 };
 
@@ -27,7 +28,9 @@ export function makeContext(opts: ApiPluginOptions): ApiContext {
   const assetsDir = opts.assetsDir ?? 'assets';
   const slidesRoot = path.resolve(userCwd, slidesDir);
   const globalAssetsRoot = path.resolve(userCwd, assetsDir);
-  const manifestPath = foldersManifestPath(slidesRoot);
+  const manifestPath = opts.foldersFile
+    ? path.resolve(userCwd, opts.foldersFile)
+    : foldersManifestPath(slidesRoot);
   return {
     userCwd,
     slidesDir,

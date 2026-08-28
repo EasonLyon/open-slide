@@ -26,11 +26,16 @@ export type Folder = {
   id: string;
   name: string;
   icon: FolderIcon;
+  parentId?: string;
 };
 
 export type FoldersManifest = {
   folders: Folder[];
   assignments: Record<string, string>;
+  revision?: number;
+  permissions?: {
+    canManage: boolean;
+  };
 };
 
 export const CANVAS_WIDTH = 1920;

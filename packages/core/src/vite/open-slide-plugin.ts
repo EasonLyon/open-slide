@@ -21,7 +21,23 @@ const CONFIG_FILE = 'open-slide.config.ts';
 const SLIDES_VMOD = 'virtual:open-slide/slides';
 const CONFIG_VMOD = 'virtual:open-slide/config';
 const FOLDERS_VMOD = 'virtual:open-slide/folders';
+const ASSETS_VMOD = 'virtual:open-slide/assets';
 
+const ASSET_MIME: Record<string, string> = {
+  '.avif': 'image/avif',
+  '.gif': 'image/gif',
+  '.jpeg': 'image/jpeg',
+  '.jpg': 'image/jpeg',
+  '.mp3': 'audio/mpeg',
+  '.mp4': 'video/mp4',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.ttf': 'font/ttf',
+  '.webm': 'video/webm',
+  '.webp': 'image/webp',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+};
 function resolved(id: string): string {
   return `\0${id}`;
 }
@@ -35,6 +51,63 @@ async function findSlides(userCwd: string, slidesDir: string): Promise<string[]>
     onlyFiles: true,
   });
   return hits.sort();
+}
+
+async function generateAssetsModule(
+  userCwd: string,
+  slidesRoot: string,
+  assetsDir: string,
+  includeSlides?: string[],
+): Promise<string> {
+  const allowlist = includeSlides ? new Set(includeSlides) : null;
+  const globalRoot = path.resolve(userCwd, assetsDir);
+  const [globalFiles, slideFiles] = await Promise.all([
+    existsSync(globalRoot)
+      ? fg('**/*', { cwd: globalRoot, absolute: true, onlyFiles: true, dot: false })
+      : [],
+    existsSync(slidesRoot)
+      ? fg('*/assets/**/*', { cwd: slidesRoot, absolute: true, onlyFiles: true, dot: false })
+      : [],
+  ]);
+  const files = [
+    ...globalFiles.map((file) => ({ file, scope: '@global', root: globalRoot })),
+    ...slideFiles
+      .map((file) => {
+        const [slideId] = path.relative(slidesRoot, file).split(path.sep);
+        return { file, scope: slideId, root: path.join(slidesRoot, slideId, 'assets') };
+      })
+      .filter((entry) => !allowlist || allowlist.has(entry.scope)),
+  ].sort((a, b) => a.file.localeCompare(b.file));
+
+  const imports: string[] = [];
+  const manifest: Record<string, Array<Record<string, unknown>>> = {
+    '@global': [],
+    '@library': [],
+  };
+  for (const [index, entry] of files.entries()) {
+    const stat = await fs.stat(entry.file);
+    const token = `__asset${index}`;
+    const relativeName = normalizePath(path.relative(entry.root, entry.file));
+    const libraryName = entry.scope === '@global' ? relativeName : `${entry.scope}/${relativeName}`;
+    const record = {
+      name: relativeName,
+      size: stat.size,
+      createdAt: stat.birthtimeMs || stat.mtimeMs,
+      mtime: stat.mtimeMs,
+      mime: ASSET_MIME[path.extname(entry.file).toLowerCase()] ?? 'application/octet-stream',
+      url: `__URL_${index}__`,
+      unused: false,
+    };
+    imports.push(`import ${token} from ${JSON.stringify(entry.file)};`);
+    manifest[entry.scope] ??= [];
+    manifest[entry.scope].push(record);
+    manifest['@library'].push({ ...record, name: libraryName });
+  }
+  let json = JSON.stringify(manifest);
+  for (const [index] of files.entries()) {
+    json = json.replaceAll(`"__URL_${index}__"`, `__asset${index}`);
+  }
+  return `${imports.join('\n')}\nexport const builtAssetManifest = ${json};\n`;
 }
 
 function toId(absFile: string, slidesRoot: string): string {
@@ -101,6 +174,7 @@ export async function generateSlidesModule(
   files: string[],
   slidesRoot: string,
   isDev: boolean,
+  includeSlides?: string[],
 ): Promise<{ code: string; ignored: string[] }> {
   const scanned = await Promise.all(
     files.map(async (abs) => {
@@ -115,7 +189,10 @@ export async function generateSlidesModule(
   // filesystem paths, and the editing routes — all guarded by SLIDE_ID_RE. Drop
   // folders with an unusable id instead of listing them as slides that then fail
   // every folder/edit action; `load` warns about each ignored folder.
-  const entries = scanned.filter((e) => SLIDE_ID_RE.test(e.id));
+  const allowlist = includeSlides ? new Set(includeSlides) : null;
+  const entries = scanned.filter(
+    (e) => SLIDE_ID_RE.test(e.id) && (!allowlist || allowlist.has(e.id)),
+  );
   const ignored = scanned.filter((e) => !SLIDE_ID_RE.test(e.id)).map((e) => e.id);
 
   const ids = JSON.stringify(entries.map((e) => e.id).sort());
@@ -171,7 +248,14 @@ export function openSlidePlugin(opts: OpenSlidePluginOptions): Plugin {
   const { userCwd, config, coreVersion } = opts;
   const slidesDir = config.slidesDir ?? 'slides';
   const slidesRoot = path.resolve(userCwd, slidesDir);
-  const manifestPath = foldersManifestPath(slidesRoot);
+  const manifestPath = config.foldersFile
+    ? path.resolve(userCwd, config.foldersFile)
+    : foldersManifestPath(slidesRoot);
+
+  const localAssetImport = (value: string | undefined, name: string) => {
+    if (!value || /^(?:[a-z]+:|\/\/|data:)/i.test(value)) return null;
+    return { name, path: path.resolve(userCwd, value) };
+  };
 
   let isDev = false;
   const slideIdForEntry = (p: string): string | null => {
@@ -210,12 +294,18 @@ export function openSlidePlugin(opts: OpenSlidePluginOptions): Plugin {
       if (id === SLIDES_VMOD) return resolved(SLIDES_VMOD);
       if (id === CONFIG_VMOD) return resolved(CONFIG_VMOD);
       if (id === FOLDERS_VMOD) return resolved(FOLDERS_VMOD);
+      if (id === ASSETS_VMOD) return resolved(ASSETS_VMOD);
       return null;
     },
     async load(id) {
       if (id === resolved(SLIDES_VMOD)) {
         const files = await findSlides(userCwd, slidesDir);
-        const { code, ignored } = await generateSlidesModule(files, slidesRoot, isDev);
+        const { code, ignored } = await generateSlidesModule(
+          files,
+          slidesRoot,
+          isDev,
+          config.includeSlides,
+        );
         for (const slideId of ignored) {
           if (warnedInvalidSlideIds.has(slideId)) continue;
           warnedInvalidSlideIds.add(slideId);
@@ -228,18 +318,66 @@ export function openSlidePlugin(opts: OpenSlidePluginOptions): Plugin {
       if (id === resolved(CONFIG_VMOD)) {
         const userBuild = config.build ?? {};
         const buildResolved = isDev
-          ? { showSlideBrowser: true, showSlideUi: true, allowHtmlDownload: true }
+          ? {
+              showSlideBrowser: true,
+              showSlideUi: true,
+              allowHtmlDownload: true,
+              viewerOnly: userBuild.viewerOnly ?? false,
+              capabilities: {
+                themes: userBuild.capabilities?.themes ?? !(userBuild.viewerOnly ?? false),
+                assets: userBuild.capabilities?.assets ?? !(userBuild.viewerOnly ?? false),
+                sourceEditing:
+                  userBuild.capabilities?.sourceEditing ?? !(userBuild.viewerOnly ?? false),
+              },
+            }
           : {
               showSlideBrowser: userBuild.showSlideBrowser ?? true,
               showSlideUi: userBuild.showSlideUi ?? true,
               allowHtmlDownload: userBuild.allowHtmlDownload ?? true,
+              viewerOnly: userBuild.viewerOnly ?? false,
+              capabilities: {
+                themes: userBuild.capabilities?.themes ?? !(userBuild.viewerOnly ?? false),
+                assets: userBuild.capabilities?.assets ?? false,
+                sourceEditing:
+                  userBuild.capabilities?.sourceEditing ?? !(userBuild.viewerOnly ?? false),
+              },
             };
         const resolvedConfig = { ...config, build: buildResolved, version: coreVersion };
-        return `export default ${JSON.stringify(resolvedConfig)};\n`;
+        const assets = [
+          localAssetImport(config.brand?.logo, '__brandLogo'),
+          localAssetImport(config.brand?.mark, '__brandMark'),
+          localAssetImport(config.brand?.logoDark, '__brandLogoDark'),
+          localAssetImport(config.brand?.favicon, '__brandFavicon'),
+        ].filter((asset): asset is { name: string; path: string } => Boolean(asset));
+        const imports = assets
+          .map((asset) => `import ${asset.name} from ${JSON.stringify(asset.path)};`)
+          .join('\n');
+        const substitutions = assets
+          .map((asset) => {
+            const key =
+              asset.name === '__brandLogo'
+                ? 'logo'
+                : asset.name === '__brandMark'
+                  ? 'mark'
+                  : asset.name === '__brandLogoDark'
+                    ? 'logoDark'
+                    : 'favicon';
+            return `resolvedConfig.brand.${key} = ${asset.name};`;
+          })
+          .join('\n');
+        return `${imports}\nconst resolvedConfig = ${JSON.stringify(resolvedConfig)};\n${substitutions}\nexport default resolvedConfig;\n`;
       }
       if (id === resolved(FOLDERS_VMOD)) {
         const manifest = await readManifest(manifestPath);
         return `export default ${JSON.stringify(manifest)};\n`;
+      }
+      if (id === resolved(ASSETS_VMOD)) {
+        return generateAssetsModule(
+          userCwd,
+          slidesRoot,
+          config.assetsDir ?? 'assets',
+          config.includeSlides,
+        );
       }
       return null;
     },

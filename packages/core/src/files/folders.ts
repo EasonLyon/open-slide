@@ -11,6 +11,7 @@ export type Folder = {
   id: string;
   name: string;
   icon: FolderIcon;
+  parentId?: string;
 };
 
 export type FoldersManifest = {

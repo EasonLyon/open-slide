@@ -1,5 +1,6 @@
 import {
   ArrowDownAZ,
+  ArrowRight,
   ChevronDown,
   Clock,
   Copy,
@@ -30,13 +31,15 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { canManageFolders, capabilities } from '@/lib/capabilities';
+import { descendantFolderIds, folderPath, foldersAt, folderTreeCount } from '@/lib/folder-tree';
 import { format, useLocale } from '@/lib/use-locale';
-import { cn, pad2 } from '@/lib/utils';
-import { FolderIconChip, SLIDE_DND_MIME, SystemViewIcon } from '../components/sidebar/folder-item';
+import { cn } from '@/lib/utils';
+import { FolderIconChip, SLIDE_DND_MIME } from '../components/sidebar/folder-item';
 import { ALL_SLIDES_ID, DRAFT_ID } from '../components/sidebar/sidebar';
 import { SlideCanvas } from '../components/slide-canvas';
 import { SlidePageProvider } from '../lib/page-context';
-import type { Folder, SlideModule } from '../lib/sdk';
+import type { Folder, FolderIcon, SlideModule } from '../lib/sdk';
 import { loadSlide, slideCreatedAt, slideIds } from '../lib/slides';
 import type { HomeOutletContext } from './home-shell';
 
@@ -90,26 +93,46 @@ export function Home() {
   const isDraft = selectedId === DRAFT_ID;
   const selectedFolder =
     isAll || isDraft ? null : (manifest.folders.find((f) => f.id === selectedId) ?? null);
-  const visibleSlides = isAll
-    ? slideIds
+  const directSlides = isAll
+    ? config.build.viewerOnly
+      ? draftSlides
+      : slideIds
     : isDraft
       ? draftSlides
       : (slidesByFolder[selectedId] ?? []);
+  const searchSlides =
+    config.build.viewerOnly && selectedFolder
+      ? [selectedFolder.id, ...descendantFolderIds(manifest.folders, selectedFolder.id)].flatMap(
+          (folderId) => slidesByFolder[folderId] ?? [],
+        )
+      : isAll
+        ? slideIds
+        : directSlides;
+  const visibleFolders = config.build.viewerOnly
+    ? foldersAt(manifest.folders, selectedFolder?.id ?? null).filter(
+        (folder) => folderTreeCount(manifest.folders, slidesByFolder, folder.id) > 0,
+      )
+    : [];
+  const breadcrumbs = selectedFolder ? folderPath(manifest.folders, selectedFolder.id) : [];
 
   const title = selectedFolder?.name ?? (isAll ? t.home.slides : t.home.draft);
+  const headerIcon = selectedFolder?.icon ?? {
+    type: 'emoji' as const,
+    value: isAll ? '🎞️' : '📝',
+  };
 
   const [query, setQuery] = useState('');
   const [sortKey, setSortKey] = useSortPref();
 
   const trimmedQuery = query.trim().toLowerCase();
   const filteredSlides = useMemo(() => {
-    if (!trimmedQuery) return visibleSlides;
-    return visibleSlides.filter((id) => {
+    if (!trimmedQuery) return directSlides;
+    return searchSlides.filter((id) => {
       if (id.toLowerCase().includes(trimmedQuery)) return true;
       const tl = titleMap[id]?.toLowerCase();
       return tl ? tl.includes(trimmedQuery) : false;
     });
-  }, [visibleSlides, titleMap, trimmedQuery]);
+  }, [directSlides, searchSlides, titleMap, trimmedQuery]);
   const sortedSlides = useMemo(() => {
     const list = filteredSlides.slice();
     const titleOf = (id: string) => titleMap[id] ?? id;
@@ -132,62 +155,95 @@ export function Home() {
 
   return (
     <>
-      <header className="mb-6 md:mb-8">
-        <div className="flex flex-wrap items-center gap-2.5">
-          {selectedFolder ? (
-            <FolderIconChip icon={selectedFolder.icon} className="size-5 text-[16px]" />
-          ) : (
-            <SystemViewIcon kind={isAll ? 'all' : 'draft'} className="text-muted-foreground" />
-          )}
-          <h1 className="font-heading text-[19px] font-semibold leading-none tracking-[-0.015em] md:text-[21px]">
-            {title}
-          </h1>
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
+      <header className="mb-8 md:mb-12">
+        {config.build.viewerOnly && breadcrumbs.length > 0 && (
+          <nav
+            aria-label="Breadcrumb"
+            className="mb-3 flex flex-wrap items-center gap-1 text-[12px] text-muted-foreground"
+          >
+            <button
+              type="button"
+              onClick={() => selectFolder(ALL_SLIDES_ID)}
+              className="rounded px-1 py-0.5 hover:bg-muted hover:text-foreground"
+            >
+              {t.home.slides}
+            </button>
+            {breadcrumbs.map((folder) => (
+              <span key={folder.id} className="flex items-center gap-1">
+                <ChevronDown className="size-3 -rotate-90 opacity-50" aria-hidden />
                 <button
                   type="button"
-                  aria-label={t.home.folders}
-                  className="flex size-7 items-center justify-center rounded-[6px] border border-border bg-card text-muted-foreground outline-none transition-[background-color,color,scale] duration-100 hover:bg-muted hover:text-foreground active:scale-95 focus-visible:ring-2 focus-visible:ring-ring/30 aria-expanded:border-foreground/40 aria-expanded:text-foreground md:hidden"
+                  onClick={() => selectFolder(folder.id)}
+                  className="rounded px-1 py-0.5 hover:bg-muted hover:text-foreground"
+                  aria-current={folder.id === selectedFolder?.id ? 'page' : undefined}
                 >
-                  <ChevronDown className="size-4" />
+                  {folder.name}
                 </button>
-              }
-            />
-            <DropdownMenuContent align="start" className="min-w-[200px]">
-              <DropdownMenuItem
-                onClick={() => selectFolder(ALL_SLIDES_ID)}
-                className={cn(isAll && 'bg-muted text-foreground')}
-              >
-                <SystemViewIcon kind="all" className="text-muted-foreground" />
-                <span className="flex-1 truncate">{t.home.slides}</span>
-                <span className="folio">{pad2(slideIds.length)}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => selectFolder(DRAFT_ID)}
-                className={cn(isDraft && 'bg-muted text-foreground')}
-              >
-                <SystemViewIcon kind="draft" className="text-muted-foreground" />
-                <span className="flex-1 truncate">{t.home.draft}</span>
-                <span className="folio">{pad2(draftSlides.length)}</span>
-              </DropdownMenuItem>
-              {manifest.folders.map((f) => (
+              </span>
+            ))}
+          </nav>
+        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <FolderIconChip icon={headerIcon} className="size-7 text-2xl" />
+          <h1 className="font-heading text-[32px] font-semibold leading-[1.05] tracking-[-0.025em] md:text-[44px]">
+            {title}
+          </h1>
+          {!config.build.viewerOnly && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={t.home.folders}
+                    className="flex size-7 items-center justify-center rounded-[6px] border border-border bg-card text-muted-foreground hover:text-foreground aria-expanded:border-foreground/40 aria-expanded:text-foreground md:hidden"
+                  >
+                    <ChevronDown className="size-4" />
+                  </button>
+                }
+              />
+              <DropdownMenuContent align="start" className="min-w-[200px]">
                 <DropdownMenuItem
-                  key={f.id}
-                  onClick={() => selectFolder(f.id)}
-                  className={cn(selectedId === f.id && 'bg-muted text-foreground')}
+                  onClick={() => selectFolder(ALL_SLIDES_ID)}
+                  className={cn(isAll && 'bg-muted text-foreground')}
                 >
-                  <FolderIconChip icon={f.icon} />
-                  <span className="flex-1 truncate">{f.name}</span>
-                  <span className="folio">{pad2(slidesByFolder[f.id]?.length ?? 0)}</span>
+                  <FolderIconChip icon={{ type: 'emoji', value: '🎞️' }} />
+                  <span className="flex-1 truncate">{t.home.slides}</span>
+                  <span className="folio">{slideIds.length.toString().padStart(2, '0')}</span>
                 </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+                <DropdownMenuItem
+                  onClick={() => selectFolder(DRAFT_ID)}
+                  className={cn(isDraft && 'bg-muted text-foreground')}
+                >
+                  <FolderIconChip icon={{ type: 'emoji', value: '📝' }} />
+                  <span className="flex-1 truncate">{t.home.draft}</span>
+                  <span className="folio">{draftSlides.length.toString().padStart(2, '0')}</span>
+                </DropdownMenuItem>
+                {manifest.folders.map((f) => (
+                  <DropdownMenuItem
+                    key={f.id}
+                    onClick={() => selectFolder(f.id)}
+                    className={cn(selectedId === f.id && 'bg-muted text-foreground')}
+                  >
+                    <FolderIconChip icon={f.icon} />
+                    <span className="flex-1 truncate">{f.name}</span>
+                    <span className="folio">
+                      {(slidesByFolder[f.id]?.length ?? 0).toString().padStart(2, '0')}
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           {!loading && (
-            <span className="folio ml-0.5">
-              {pad2(isSearching ? filteredSlides.length : visibleSlides.length)}
-              {isSearching && <span className="opacity-40">/{pad2(visibleSlides.length)}</span>}
+            <span className="folio ml-1 self-end pb-2">
+              {(isSearching
+                ? filteredSlides.length
+                : config.build.viewerOnly && selectedFolder
+                  ? folderTreeCount(manifest.folders, slidesByFolder, selectedFolder.id)
+                  : slideIds.length
+              )
+                .toString()
+                .padStart(2, '0')}
             </span>
           )}
           <div className="ml-auto flex w-full items-center gap-2 md:w-auto">
@@ -199,46 +255,110 @@ export function Home() {
 
       {loading ? (
         <HomeLoading />
-      ) : visibleSlides.length === 0 ? (
+      ) : !isSearching && directSlides.length === 0 && visibleFolders.length === 0 ? (
         <EmptyState isDraft={isAll || isDraft} folderName={selectedFolder?.name} />
       ) : filteredSlides.length === 0 ? (
-        <NoResultsState query={query} onClear={() => setQuery('')} />
+        isSearching ? (
+          <NoResultsState query={query} onClear={() => setQuery('')} />
+        ) : (
+          <FolderGrid
+            folders={visibleFolders}
+            manifestFolders={manifest.folders}
+            slidesByFolder={slidesByFolder}
+            onSelect={selectFolder}
+          />
+        )
       ) : (
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-x-6 gap-y-9 md:grid-cols-[repeat(auto-fill,minmax(300px,1fr))]">
-          {sortedSlides.map((id, i) => (
-            <li
-              key={id}
-              className="rise-in"
-              style={{ animationDelay: `${Math.min(i, 11) * 30}ms` }}
-            >
-              <SlideCard
-                id={id}
-                folders={manifest.folders}
-                currentFolderId={manifest.assignments[id] ?? null}
-                onRename={(name) => renameSlide(id, name)}
-                onDuplicate={async () => {
-                  const slideName = titleMap[id] ?? id;
-                  try {
-                    const newSlideId = await duplicateSlide(id);
-                    toast.success(
-                      format(t.home.toastSlideDuplicated, {
-                        slide: slideName,
-                        newSlide: newSlideId,
-                      }),
-                    );
-                  } catch {
-                    toast.error(t.home.toastSlideDuplicateFailed);
-                  }
-                }}
-                onMove={(folderId) => assign(id, folderId)}
-                onDelete={() => deleteSlide(id)}
-                onTitleResolved={reportTitle}
-              />
-            </li>
-          ))}
-        </ul>
+        <div className="space-y-10">
+          {!isSearching && visibleFolders.length > 0 && (
+            <FolderGrid
+              folders={visibleFolders}
+              manifestFolders={manifest.folders}
+              slidesByFolder={slidesByFolder}
+              onSelect={selectFolder}
+            />
+          )}
+          {sortedSlides.length > 0 && (
+            <ul className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-x-6 gap-y-9 md:grid-cols-[repeat(auto-fill,minmax(300px,1fr))]">
+              {sortedSlides.map((id) => (
+                <li key={id}>
+                  <SlideCard
+                    id={id}
+                    folders={manifest.folders}
+                    currentFolderId={manifest.assignments[id] ?? null}
+                    onRename={(name) => renameSlide(id, name)}
+                    onDuplicate={async () => {
+                      const slideName = titleMap[id] ?? id;
+                      try {
+                        const newSlideId = await duplicateSlide(id);
+                        toast.success(
+                          format(t.home.toastSlideDuplicated, {
+                            slide: slideName,
+                            newSlide: newSlideId,
+                          }),
+                        );
+                      } catch {
+                        toast.error(t.home.toastSlideDuplicateFailed);
+                      }
+                    }}
+                    onMove={(folderId) => assign(id, folderId)}
+                    onDelete={() => deleteSlide(id)}
+                    onTitleResolved={reportTitle}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
     </>
+  );
+}
+
+function FolderGrid({
+  folders,
+  manifestFolders,
+  slidesByFolder,
+  onSelect,
+}: {
+  folders: Folder[];
+  manifestFolders: Folder[];
+  slidesByFolder: Record<string, string[]>;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <section aria-label="Folders">
+      <div className="mb-3 flex items-center gap-2">
+        <span className="eyebrow">Folders</span>
+        <span className="h-px flex-1 bg-hairline" aria-hidden />
+      </div>
+      <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {folders.map((folder) => (
+          <li key={folder.id}>
+            <button
+              type="button"
+              onClick={() => onSelect(folder.id)}
+              className="group flex w-full items-center gap-3 rounded-[9px] border border-hairline bg-card px-4 py-4 text-left shadow-edge transition-[border-color,box-shadow,transform] hover:-translate-y-0.5 hover:border-foreground/20 hover:shadow-floating motion-reduce:transform-none motion-reduce:transition-none"
+            >
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] bg-muted">
+                <FolderIconChip icon={folder.icon} className="size-4" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-heading text-[14px] font-semibold tracking-tight">
+                  {folder.name}
+                </span>
+                <span className="folio mt-1 block text-muted-foreground">
+                  {folderTreeCount(manifestFolders, slidesByFolder, folder.id)
+                    .toString()
+                    .padStart(2, '0')}
+                </span>
+              </span>
+              <ArrowRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none" />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -262,7 +382,7 @@ function SearchInput({ value, onChange }: { value: string; onChange: (value: str
           type="button"
           onClick={() => onChange('')}
           aria-label={t.home.clearSearch}
-          className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-[4px] text-muted-foreground outline-none transition-[background-color,color,scale] duration-100 hover:bg-muted hover:text-foreground active:scale-90 focus-visible:ring-2 focus-visible:ring-ring/30"
+          className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-muted hover:text-foreground"
         >
           <X className="size-3" />
         </button>
@@ -292,7 +412,7 @@ function SortControl({ value, onChange }: { value: SortKey; onChange: (next: Sor
           <button
             type="button"
             aria-label={`${t.home.sortLabel}: ${labels[value]}`}
-            className="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] border border-border bg-background pl-2 pr-1.5 text-[12.5px] font-medium text-foreground outline-none transition-[background-color,translate] duration-100 hover:bg-muted active:translate-y-px focus-visible:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring/30"
+            className="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] border border-border bg-background pl-2 pr-1.5 text-[12.5px] font-medium text-foreground outline-none hover:bg-muted focus-visible:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring/30"
           >
             <FieldIcon k={value} className="size-3.5 text-muted-foreground" />
             <span>{labels[value]}</span>
@@ -339,10 +459,12 @@ function HomeLoading() {
 function NoResultsState({ query, onClear }: { query: string; onClear: () => void }) {
   const t = useLocale();
   return (
-    <div className="rounded-[8px] border border-dashed border-border px-8 py-20">
+    <div className="rounded-[10px] border border-dashed border-border bg-card/60 px-8 py-20">
       <div className="mx-auto flex max-w-md flex-col items-center text-center">
-        <Search className="size-5 text-muted-foreground/60" aria-hidden />
-        <p className="mt-4 font-heading text-[14px] font-semibold tracking-tight">
+        <div className="flex size-12 items-center justify-center rounded-full border border-hairline bg-card text-muted-foreground">
+          <Search className="size-5" />
+        </div>
+        <p className="mt-4 font-heading text-[15px] font-semibold tracking-tight">
           {t.home.noMatches}
         </p>
         <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
@@ -365,12 +487,14 @@ function EmptyState({ isDraft, folderName }: { isDraft: boolean; folderName?: st
     folderName ?? t.home.folderEmptyTitle,
   );
   return (
-    <div className="rounded-[8px] border border-dashed border-border px-8 py-20">
+    <div className="rounded-[10px] border border-dashed border-border bg-card/60 px-8 py-20">
       <div className="mx-auto flex max-w-md flex-col items-center text-center">
-        <FolderPlus className="size-5 text-muted-foreground/60" aria-hidden />
+        <div className="flex size-12 items-center justify-center rounded-full border border-hairline bg-card text-muted-foreground">
+          <FolderPlus className="size-5" />
+        </div>
         {isDraft ? (
           <>
-            <p className="mt-4 font-heading text-[14px] font-semibold tracking-tight">
+            <p className="mt-4 font-heading text-[15px] font-semibold tracking-tight">
               {t.home.noSlidesYet}
             </p>
             <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
@@ -383,7 +507,7 @@ function EmptyState({ isDraft, folderName }: { isDraft: boolean; folderName?: st
           </>
         ) : (
           <>
-            <p className="mt-4 font-heading text-[14px] font-semibold tracking-tight">
+            <p className="mt-4 font-heading text-[15px] font-semibold tracking-tight">
               {folderEmptyTitle}
             </p>
             <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
@@ -488,8 +612,9 @@ function SlideCard({
     <>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: drag source wraps an interactive Link */}
       <div
-        draggable
+        draggable={canManageFolders}
         onDragStart={(e) => {
+          if (!canManageFolders) return;
           e.dataTransfer.setData(SLIDE_DND_MIME, id);
           e.dataTransfer.effectAllowed = 'move';
           const chip = createDragChip(displayTitle);
@@ -502,14 +627,11 @@ function SlideCard({
         onDragEnd={() => setDragging(false)}
         className={cn('group relative motion-safe:transition-opacity', dragging && 'opacity-40')}
       >
-        <Link
-          to={`/s/${id}`}
-          className="block rounded-[6px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-        >
+        <Link to={`/s/${id}`} className="block focus-visible:outline-none">
           {/* Slide thumb — tight border, grey baseboard, no shadcn rounded-xl */}
-          <div className="relative aspect-video overflow-hidden rounded-[6px] border border-hairline bg-card shadow-edge ring-1 ring-foreground/[0.04] group-hover:shadow-floating group-hover:ring-foreground/20 motion-safe:transition-[box-shadow,--tw-ring-color,scale] motion-safe:duration-200 group-active:scale-[0.99]">
+          <div className="relative aspect-video overflow-hidden rounded-[6px] border border-hairline bg-card shadow-edge ring-1 ring-foreground/[0.04] group-hover:shadow-floating group-hover:ring-foreground/20 motion-safe:transition-[box-shadow,--tw-ring-color] motion-safe:duration-200">
             {FirstPage ? (
-              <div className="h-full w-full">
+              <div className="h-full w-full motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:scale-[1.03]">
                 <SlideCanvas flat freezeMotion design={slide?.design}>
                   <SlidePageProvider index={0} total={slide?.default.length ?? 1}>
                     <FirstPage />
@@ -540,15 +662,18 @@ function SlideCard({
           )}
         </div>
 
-        {import.meta.env.DEV && (
-          <div className="absolute right-2 top-2 z-20">
+        {canManageFolders && (
+          <div className="absolute right-2 top-2">
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
                   <button
                     type="button"
-                    onClick={(e) => e.stopPropagation()}
-                    className="flex size-7 items-center justify-center rounded-[5px] bg-card/90 text-foreground shadow-edge ring-1 ring-border opacity-0 outline-none backdrop-blur hover:bg-card group-hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-ring/40 aria-expanded:opacity-100 motion-safe:transition-opacity motion-safe:duration-150"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                    }}
+                    className="flex size-7 items-center justify-center rounded-[5px] bg-card/90 text-foreground shadow-edge ring-1 ring-border opacity-0 backdrop-blur hover:bg-card group-hover:opacity-100 aria-expanded:opacity-100 motion-safe:transition-opacity"
                     aria-label={tCard.home.slideActions}
                   >
                     <MoreHorizontal className="size-3.5" />
@@ -556,22 +681,28 @@ function SlideCard({
                 }
               />
               <DropdownMenuContent align="end" className="min-w-[160px]">
-                <DropdownMenuItem onClick={() => setDialog('rename')}>
-                  <Pencil />
-                  {tCard.common.rename}
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onDuplicate()}>
-                  <Copy />
-                  {tCard.home.duplicate}
-                </DropdownMenuItem>
+                {capabilities.sourceEditing && (
+                  <DropdownMenuItem onClick={() => setDialog('rename')}>
+                    <Pencil />
+                    {tCard.common.rename}
+                  </DropdownMenuItem>
+                )}
+                {capabilities.sourceEditing && (
+                  <DropdownMenuItem onClick={() => onDuplicate()}>
+                    <Copy />
+                    {tCard.home.duplicate}
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onClick={() => setDialog('move')}>
                   <FolderInput />
                   {tCard.home.moveToFolder}
                 </DropdownMenuItem>
-                <DropdownMenuItem variant="destructive" onClick={() => setDialog('delete')}>
-                  <Trash2 />
-                  {tCard.common.delete}
-                </DropdownMenuItem>
+                {capabilities.sourceEditing && (
+                  <DropdownMenuItem variant="destructive" onClick={() => setDialog('delete')}>
+                    <Trash2 />
+                    {tCard.common.delete}
+                  </DropdownMenuItem>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -741,7 +872,7 @@ function MoveDialog({
         </DialogHeader>
         <div className="max-h-[320px] overflow-y-auto rounded-[6px] border border-border bg-background">
           <FolderOption
-            chip={<SystemViewIcon kind="draft" className="text-muted-foreground" />}
+            icon={{ type: 'emoji', value: '📝' }}
             label={t.home.draft}
             active={selected === null}
             onClick={() => setSelected(null)}
@@ -749,7 +880,7 @@ function MoveDialog({
           {folders.map((f) => (
             <FolderOption
               key={f.id}
-              chip={<FolderIconChip icon={f.icon} />}
+              icon={f.icon}
               label={f.name}
               active={selected === f.id}
               onClick={() => setSelected(f.id)}
@@ -770,12 +901,12 @@ function MoveDialog({
 }
 
 function FolderOption({
-  chip,
+  icon,
   label,
   active,
   onClick,
 }: {
-  chip: React.ReactNode;
+  icon: FolderIcon;
   label: string;
   active: boolean;
   onClick: () => void;
@@ -786,11 +917,11 @@ function FolderOption({
       type="button"
       onClick={onClick}
       className={cn(
-        'flex w-full items-center gap-2 border-b border-hairline px-3 py-2 text-left text-[13px] outline-none transition-colors duration-100 last:border-b-0 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-brand active:bg-muted',
+        'flex w-full items-center gap-2 border-b border-hairline px-3 py-2 text-left text-[13px] transition-colors last:border-b-0',
         active ? 'bg-muted text-foreground' : 'hover:bg-muted/60',
       )}
     >
-      {chip}
+      <FolderIconChip icon={icon} />
       <span className="truncate">{label}</span>
       {active && (
         <span className="ml-auto inline-flex items-center gap-1 text-[10.5px] text-brand">
@@ -854,3 +985,5 @@ function DeleteDialog({
     </Dialog>
   );
 }
+
+import config from 'virtual:open-slide/config';

@@ -7,21 +7,47 @@ declare module 'virtual:open-slide/slides' {
 }
 
 declare module 'virtual:open-slide/config' {
+  import type {
+    OpenSlideAuthConfig,
+    OpenSlideBrandConfig,
+    OpenSlideFoldersConfig,
+    OpenSlideNavigationConfig,
+    OpenSlideSharingConfig,
+  } from '../config';
   import type { Locale } from '../locale/types';
 
   const config: {
     base?: string;
     slidesDir?: string;
+    foldersFile?: string;
     port?: number;
     locale?: Locale;
+    brand?: OpenSlideBrandConfig;
+    navigation?: OpenSlideNavigationConfig;
+    folders?: OpenSlideFoldersConfig;
+    supportedLocales?: Locale['id'][];
+    includeSlides?: string[];
+    sharing?: OpenSlideSharingConfig;
+    auth?: OpenSlideAuthConfig;
     version: string;
     build: {
       showSlideBrowser: boolean;
       showSlideUi: boolean;
       allowHtmlDownload: boolean;
+      viewerOnly: boolean;
+      capabilities: {
+        themes: boolean;
+        assets: boolean;
+        sourceEditing: boolean;
+      };
     };
   };
   export default config;
+}
+
+declare module 'virtual:open-slide/assets' {
+  import type { AssetEntry } from './lib/assets';
+  export const builtAssetManifest: Record<string, AssetEntry[]>;
 }
 
 declare module 'virtual:open-slide/folders' {

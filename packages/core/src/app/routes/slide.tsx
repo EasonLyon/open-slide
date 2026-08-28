@@ -14,17 +14,10 @@ import {
   MoreHorizontal,
   Play,
   Presentation,
+  QrCode,
   Terminal,
 } from 'lucide-react';
-import {
-  type ReactElement,
-  type RefObject,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { AssetView } from '@/components/asset-view';
@@ -39,8 +32,11 @@ import {
   useInspector,
 } from '@/components/inspector/inspector-provider';
 import { SaveBar } from '@/components/inspector/save-bar';
+import { LanguageToggle } from '@/components/language-toggle';
+import { QrShareButton, QrShareDialog, qrSharingEnabled } from '@/components/qr-share';
 import { DesignProvider } from '@/components/style-panel/design-provider';
 import { DesignPanel, DesignToggleButton } from '@/components/style-panel/style-panel';
+import { ThemeToggle } from '@/components/theme-toggle';
 import { Button, buttonVariants } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -52,8 +48,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { capabilities } from '@/lib/capabilities';
 import { useFolders } from '@/lib/folders';
-import { hasModifier, isBackwardKey, isForwardKey, isTypingTarget } from '@/lib/keys';
 import { useAgentSocketConnected } from '@/lib/use-agent-socket';
 import { useClickPageNavigation } from '@/lib/use-click-page-navigation';
 import { useIsMobile } from '@/lib/use-is-mobile';
@@ -70,14 +66,16 @@ import { isDeckWarmed, markDeckWarmed, SlidePreloadLayer } from '../components/s
 import { SlideTransitionLayer } from '../components/slide-transition-layer';
 import { type ThumbnailActions, ThumbnailRail } from '../components/thumbnail-rail';
 import { exportSlideAsHtml } from '../lib/export-html';
-import { exportSlideAsPdf, isSafari, type PdfExportProgress } from '../lib/export-pdf';
-import { exportSlideAsImagePptx, type PptxExportProgress } from '../lib/export-pptx';
+import { exportSlideAsPdf, isSafari } from '../lib/export-pdf';
+import { exportSlideAsImagePptx } from '../lib/export-pptx';
 import { remapNotesSessionCacheAfterReorder } from '../lib/inspector/use-notes';
 import type { SlideModule } from '../lib/sdk';
+import { canonicalUrl } from '../lib/sharing';
 import { usePrefersReducedMotion } from '../lib/use-prefers-reduced-motion';
 import { useSlideModule } from '../lib/use-slide-module';
 
-const { showSlideUi, showSlideBrowser, allowHtmlDownload } = config.build;
+const { showSlideUi, showSlideBrowser, allowHtmlDownload, viewerOnly } = config.build;
+const canEditSource = capabilities.sourceEditing;
 
 const noop = () => {};
 
@@ -86,7 +84,9 @@ export function Slide() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { slide, error } = useSlideModule(slideId);
-  const [playMode, setPlayMode] = useState<'window' | 'fullscreen' | null>(null);
+  const [playMode, setPlayMode] = useState<'window' | 'fullscreen' | null>(() =>
+    searchParams.get('present') === '1' ? 'window' : null,
+  );
   // Last deck the Player showed. During a presenter-driven deck switch the
   // route's slideId changes while the new module loads and warms; rendering
   // from this cache keeps the Player mounted, which preserves fullscreen
@@ -103,6 +103,7 @@ export function Slide() {
   const [designOpen, setDesignOpen] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [mobileQrOpen, setMobileQrOpen] = useState(false);
   const [, setWarmedTick] = useState(0);
   const handleAssetsWarmed = useCallback(() => {
     markDeckWarmed(slideId);
@@ -266,7 +267,7 @@ export function Slide() {
 
   const thumbnailActions = useMemo<ThumbnailActions | undefined>(
     () =>
-      import.meta.env.DEV
+      import.meta.env.DEV && !viewerOnly
         ? {
             onDuplicate: duplicatePage,
             onDelete: deletePage,
@@ -281,9 +282,9 @@ export function Slide() {
     // page-nav handler too would race it and skip <Steps> reveals, so bail out.
     if (playMode || !showSlideUi) return;
     const onKey = (e: KeyboardEvent) => {
-      if (isTypingTarget(e.target)) return;
+      if (e.target instanceof HTMLElement && e.target.matches('input, textarea')) return;
       // Letter shortcuts only fire bare so browser combos (Cmd/Ctrl-P, ⌘F…) stay intact.
-      if (hasModifier(e)) return;
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
       // Toggle overview from either state — the overview's own capture-phase
       // handler doesn't consume O, so this stays consistent open ↔ closed.
       if (e.key === 'o' || e.key === 'O') {
@@ -294,12 +295,17 @@ export function Slide() {
       // Once overview owns focus, swallow everything else here — its
       // capture-phase listener drives the focused thumbnail.
       if (overviewOpen) return;
-      if (isForwardKey(e)) {
+      if (
+        e.key === 'ArrowRight' ||
+        e.key === 'ArrowDown' ||
+        e.key === ' ' ||
+        e.key === 'PageDown'
+      ) {
         e.preventDefault();
         goTo(index + 1);
         return;
       }
-      if (isBackwardKey(e)) {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp') {
         e.preventDefault();
         goTo(index - 1);
         return;
@@ -465,10 +471,13 @@ export function Slide() {
   }
 
   const title = slide.meta?.title ?? slideId;
+  const currentUrl = typeof window === 'undefined' ? '' : window.location.href;
+  const shareUrl = canonicalUrl(currentUrl, config.sharing?.canonicalOrigin);
+  const presentationShareUrl = canonicalUrl(currentUrl, config.sharing?.canonicalOrigin, true);
 
   const copyLink = async () => {
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      await navigator.clipboard.writeText(shareUrl);
       toast.success(t.slide.toastCopyLinkSuccess);
       setLinkCopied(true);
       if (linkCopiedTimerRef.current) clearTimeout(linkCopiedTimerRef.current);
@@ -491,56 +500,58 @@ export function Slide() {
     }
   };
 
-  // One toast id drives the whole export: the same id is re-rendered on every
-  // progress tick, swapped for the error toast on failure, then dismissed.
-  const runProgressExport = async <P,>(opts: {
-    kind: string;
-    initial: P;
-    failedMessage: string;
-    renderToast: (progress: P) => ReactElement;
-    run: (onProgress: (progress: P) => void) => Promise<void>;
-  }) => {
-    setExporting(true);
-    const toastId = `${opts.kind}-export-${slideId}`;
-    const show = (progress: P) =>
-      toast.custom(() => opts.renderToast(progress), { id: toastId, duration: Infinity });
-    show(opts.initial);
-    try {
-      await opts.run(show);
-      toast.dismiss(toastId);
-    } catch (err) {
-      console.error(`[open-slide] ${opts.kind} export failed`, err);
-      // Reuses the progress toast's id, so it must outlive this handler.
-      toast.error(opts.failedMessage, { id: toastId, duration: 4000 });
-    } finally {
-      setExporting(false);
-    }
-  };
-
   const exportPdf = async () => {
     if (!slide || exporting) return;
     if (isSafari()) {
       toast.error(t.slide.pdfExportSafariUnsupported, { duration: 5000 });
       return;
     }
-    await runProgressExport<PdfExportProgress>({
-      kind: 'pdf',
-      initial: { phase: 'processing', current: 0, total: pages.length, percent: 0 },
-      failedMessage: t.slide.pdfExportFailed,
-      renderToast: (progress) => <PdfProgressToast progress={progress} />,
-      run: (onProgress) => exportSlideAsPdf(slide, slideId, onProgress),
-    });
+    setExporting(true);
+    const toastId = `pdf-export-${slideId}`;
+    toast.custom(
+      () => (
+        <PdfProgressToast
+          progress={{ phase: 'processing', current: 0, total: pages.length, percent: 0 }}
+        />
+      ),
+      { id: toastId, duration: Infinity },
+    );
+    try {
+      await exportSlideAsPdf(slide, slideId, (p) => {
+        toast.custom(() => <PdfProgressToast progress={p} />, { id: toastId, duration: Infinity });
+      });
+    } catch (err) {
+      console.error('[open-slide] pdf export failed', err);
+      toast.error(t.slide.pdfExportFailed, { id: toastId, duration: 4000 });
+    } finally {
+      setExporting(false);
+      toast.dismiss(toastId);
+    }
   };
 
   const exportImagePptx = async () => {
     if (!slide || exporting) return;
-    await runProgressExport<PptxExportProgress>({
-      kind: 'pptx',
-      initial: { phase: 'processing', current: 0, total: pages.length, percent: 0 },
-      failedMessage: t.slide.imagePptxExportFailed,
-      renderToast: (progress) => <PptxProgressToast progress={progress} />,
-      run: (onProgress) => exportSlideAsImagePptx(slide, slideId, onProgress),
-    });
+    setExporting(true);
+    const toastId = `pptx-export-${slideId}`;
+    toast.custom(
+      () => (
+        <PptxProgressToast
+          progress={{ phase: 'processing', current: 0, total: pages.length, percent: 0 }}
+        />
+      ),
+      { id: toastId, duration: Infinity },
+    );
+    try {
+      await exportSlideAsImagePptx(slide, slideId, (p) => {
+        toast.custom(() => <PptxProgressToast progress={p} />, { id: toastId, duration: Infinity });
+      });
+    } catch (err) {
+      console.error('[open-slide] image pptx export failed', err);
+      toast.error(t.slide.imagePptxExportFailed, { id: toastId, duration: 4000 });
+    } finally {
+      setExporting(false);
+      toast.dismiss(toastId);
+    }
   };
 
   const exportMenuItems = (
@@ -591,9 +602,9 @@ export function Slide() {
     <HistoryProvider>
       <InspectorProvider slideId={slideId} pageIndex={index}>
         <SelectionReporter />
-        <div className="flex h-dvh flex-col overflow-hidden bg-sidebar text-foreground">
-          {/* Toolbar sits directly on the chrome ground — three zones, mono-folio center */}
-          <header className="relative flex h-12 shrink-0 items-center gap-2 px-2 md:px-3">
+        <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+          {/* Editorial toolbar — three zones, hairline separators, mono-folio center */}
+          <header className="relative z-40 flex h-12 shrink-0 items-center gap-2 border-b border-hairline bg-sidebar/85 px-2 backdrop-blur-md md:px-3">
             <div className="flex flex-1 items-center gap-1.5 md:flex-none md:gap-2">
               {showSlideBrowser && (
                 <Link
@@ -606,7 +617,7 @@ export function Slide() {
                 </Link>
               )}
               <span aria-hidden className="mx-0.5 hidden h-5 w-px bg-hairline md:block" />
-              {import.meta.env.DEV && (
+              {import.meta.env.DEV && !viewerOnly && (
                 <Tabs
                   value={view}
                   onValueChange={(next) => {
@@ -627,7 +638,7 @@ export function Slide() {
                   </TabsList>
                 </Tabs>
               )}
-              {import.meta.env.DEV && <AgentConnectedBadge />}
+              {import.meta.env.DEV && !viewerOnly && <AgentConnectedBadge />}
             </div>
 
             {/* On md+ the title centers to the viewport via absolute positioning. On mobile the
@@ -635,7 +646,16 @@ export function Slide() {
                 and min-w-0 lets it truncate instead of overlapping the icons on narrow widths. */}
             <div className="pointer-events-none relative flex min-w-0 justify-center px-2 md:absolute md:inset-x-0">
               <div className="pointer-events-auto min-w-0 max-w-[34rem]">
-                <InlineTitleEditor title={title} onSubmit={(next) => renameSlide(slideId, next)} />
+                {!canEditSource ? (
+                  <span className="block truncate text-center text-[13px] font-semibold tracking-tight">
+                    {title}
+                  </span>
+                ) : (
+                  <InlineTitleEditor
+                    title={title}
+                    onSubmit={(next) => renameSlide(slideId, next)}
+                  />
+                )}
               </div>
             </div>
 
@@ -667,6 +687,13 @@ export function Slide() {
                   </span>
                 </button>
               )}
+              {view === 'slides' && qrSharingEnabled && (
+                <QrShareButton url={presentationShareUrl} />
+              )}
+              <span className="inline-flex items-center">
+                <LanguageToggle />
+                <ThemeToggle />
+              </span>
               {view === 'slides' && allowHtmlDownload && (
                 <DropdownMenu>
                   <DropdownMenuTrigger
@@ -680,7 +707,7 @@ export function Slide() {
                     )}
                   >
                     {exporting ? (
-                      <Loader2 className="size-4 animate-spin motion-reduce:animate-none" />
+                      <Loader2 className="size-4 animate-spin" />
                     ) : (
                       <Download className="size-4" />
                     )}
@@ -703,40 +730,52 @@ export function Slide() {
                     )}
                   >
                     {exporting ? (
-                      <Loader2 className="size-4 animate-spin motion-reduce:animate-none" />
+                      <Loader2 className="size-4 animate-spin" />
                     ) : (
                       <MoreHorizontal className="size-4" />
                     )}
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="min-w-[200px]">
-                    <DropdownMenuItem onClick={() => setCommandOpen(true)}>
-                      <Terminal />
-                      {t.commandMenu.trigger}
-                    </DropdownMenuItem>
+                    {canEditSource && (
+                      <DropdownMenuItem onClick={() => setCommandOpen(true)}>
+                        <Terminal />
+                        {t.commandMenu.trigger}
+                      </DropdownMenuItem>
+                    )}
                     <DropdownMenuItem onClick={copyLink}>
                       <Link2 />
                       {t.slide.copyLink}
                     </DropdownMenuItem>
+                    {qrSharingEnabled && (
+                      <DropdownMenuItem onClick={() => setMobileQrOpen(true)}>
+                        <QrCode />
+                        {t.slide.shareQr}
+                      </DropdownMenuItem>
+                    )}
                     {allowHtmlDownload && <DropdownMenuSeparator />}
                     {allowHtmlDownload && exportMenuItems}
                   </DropdownMenuContent>
                 </DropdownMenu>
               )}
-              {view === 'slides' && (
+              {view === 'slides' && canEditSource && (
                 <DesignToggleButton active={designOpen} onToggle={() => setDesignOpen((v) => !v)} />
               )}
-              {view === 'slides' && <InspectToggleButton />}
+              {view === 'slides' && canEditSource && <InspectToggleButton />}
               <span aria-hidden className="mx-0.5 hidden h-5 w-px bg-hairline md:block" />
               {view === 'slides' && (
                 <div className="inline-flex items-stretch">
                   <Button
                     size="sm"
                     variant="brand"
+                    aria-label={t.slide.present}
                     onClick={() => setPlayMode(isMobile ? 'window' : 'fullscreen')}
                     className="px-2.5 md:rounded-r-none md:px-3"
                   >
                     <Play className="size-3.5 fill-current" />
                     <span className="hidden md:inline">{t.slide.present}</span>
+                    <kbd className="ml-1 hidden rounded-[3px] bg-brand-foreground/15 px-1 font-mono text-[9.5px] tracking-[0.04em] md:inline">
+                      F
+                    </kbd>
                   </Button>
                   <DropdownMenu>
                     <DropdownMenuTrigger
@@ -779,7 +818,7 @@ export function Slide() {
           </header>
 
           {view === 'assets' ? (
-            <div className="min-h-0 flex-1 overflow-hidden md:mx-2 md:mb-2 md:rounded-[10px] md:bg-background md:shadow-edge md:ring-1 md:ring-foreground/[0.06]">
+            <div className="min-h-0 flex-1">
               <AssetView slideId={slideId} />
             </div>
           ) : (
@@ -791,7 +830,7 @@ export function Slide() {
                     design={slide.design}
                     current={index}
                     onSelect={goTo}
-                    onReorder={import.meta.env.DEV ? reorderPage : undefined}
+                    onReorder={import.meta.env.DEV && !viewerOnly ? reorderPage : undefined}
                     actions={thumbnailActions}
                     moduleTransition={slide.transition}
                     onOverview={() => setOverviewOpen(true)}
@@ -800,7 +839,7 @@ export function Slide() {
                     ref={slideViewportRef}
                     data-inspector-root
                     data-slide-id={slideId}
-                    className="relative min-h-0 min-w-0 flex-1 bg-background p-2 md:mx-2 md:mb-2 md:rounded-[10px] md:p-10 md:shadow-edge md:ring-1 md:ring-foreground/[0.06]"
+                    className="relative min-h-0 min-w-0 flex-1 bg-canvas p-2 md:p-10"
                   >
                     <SlideViewportNavigation
                       targetRef={slideViewportRef}
@@ -818,10 +857,10 @@ export function Slide() {
                         disabled={prefersReducedMotion}
                       />
                     </SlideCanvas>
-                    <InspectOverlay />
-                    <InlineEditLayer />
-                    <SaveBar />
-                    {import.meta.env.DEV && <CommentWidget />}
+                    {canEditSource && <InspectOverlay />}
+                    {canEditSource && <InlineEditLayer />}
+                    {canEditSource && <SaveBar />}
+                    {import.meta.env.DEV && !viewerOnly && <CommentWidget />}
                   </main>
                   {/* Mobile-only horizontal rail. Sits below the canvas and
                     pads its bottom for the iOS home indicator / Safari URL bar. */}
@@ -838,10 +877,12 @@ export function Slide() {
                       actions={thumbnailActions}
                     />
                   </div>
-                  <InspectorPanel />
-                  <DesignPanel open={designOpen} onClose={() => setDesignOpen(false)} />
+                  {canEditSource && <InspectorPanel />}
+                  {canEditSource && (
+                    <DesignPanel open={designOpen} onClose={() => setDesignOpen(false)} />
+                  )}
                 </div>
-                {import.meta.env.DEV && (
+                {import.meta.env.DEV && !viewerOnly && (
                   <NotesDrawer
                     slideId={slideId}
                     index={index}
@@ -863,7 +904,7 @@ export function Slide() {
             </DesignProvider>
           )}
 
-          {view === 'slides' && (
+          {view === 'slides' && canEditSource && (
             <SlideCommandMenu
               open={commandOpen}
               onOpenChange={setCommandOpen}
@@ -885,6 +926,13 @@ export function Slide() {
                 onExportImagePptx: exportImagePptx,
                 onGoToPage: goTo,
               }}
+            />
+          )}
+          {qrSharingEnabled && (
+            <QrShareDialog
+              open={mobileQrOpen}
+              onOpenChange={setMobileQrOpen}
+              url={presentationShareUrl}
             />
           )}
         </div>
@@ -1008,7 +1056,7 @@ function ResizableRail(props: {
         <span
           aria-hidden
           className={cn(
-            'pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-brand opacity-0 transition-opacity duration-150',
+            'pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-brand opacity-0 transition-opacity',
             'group-hover/resize:opacity-100 group-focus-visible/resize:opacity-100',
             resizing && 'opacity-100',
           )}
@@ -1028,12 +1076,12 @@ function AgentConnectedBadge() {
           render={
             <button
               type="button"
-              className="ml-1 flex shrink-0 cursor-help items-center gap-1.5 rounded-[3px] border border-hairline bg-card px-1.5 py-0.5 text-[10.5px] text-foreground/85 outline-none transition-colors duration-150 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/30"
+              className="ml-1 flex shrink-0 cursor-help items-center gap-1.5 rounded-[3px] border border-hairline bg-card px-1.5 py-0.5 text-[10.5px] text-foreground/85 outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
             >
               <span aria-hidden className="relative flex size-1.5 items-center justify-center">
                 {connected ? (
                   <>
-                    <span className="absolute inline-flex size-full rounded-full bg-emerald-500 opacity-60 motion-safe:animate-ping" />
+                    <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-500 opacity-60" />
                     <span className="relative inline-flex size-1.5 rounded-full bg-emerald-500" />
                   </>
                 ) : (
@@ -1086,13 +1134,12 @@ function SlideViewportNavigation({
   canPrev: boolean;
   canNext: boolean;
 }) {
-  const { active, inlineEdit } = useInspector();
+  const { active } = useInspector();
   const isMobile = useIsMobile();
-  const editing = !!inlineEdit;
 
   useWheelPageNavigation({
     ref: targetRef,
-    enabled: !active && !editing,
+    enabled: !active,
     canPrev,
     canNext,
     onPrev,
@@ -1104,7 +1151,7 @@ function SlideViewportNavigation({
   // zones). Interactive slide content keeps its tap via the hook's passthrough.
   useClickPageNavigation({
     ref: targetRef,
-    enabled: isMobile && !active && !editing,
+    enabled: isMobile && !active,
     edgeRatio: 0.18,
     canPrev,
     canNext,
@@ -1216,7 +1263,7 @@ function InlineTitleEditor({
         onClick={() => setEditing(true)}
         aria-label={t.slide.renameSlide}
         className={cn(
-          'min-w-0 max-w-full cursor-text rounded-[5px] border border-transparent px-2 py-0.5 transition-colors duration-100',
+          'min-w-0 max-w-full cursor-text rounded-[5px] border border-transparent px-2 py-0.5 transition-colors',
           'hover:border-foreground/30 hover:bg-card focus-visible:border-foreground/30 focus-visible:bg-card focus-visible:outline-none',
         )}
       >

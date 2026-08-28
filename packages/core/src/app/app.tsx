@@ -2,6 +2,7 @@ import config from 'virtual:open-slide/config';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { Toaster } from './components/ui/sonner';
 import { TooltipProvider } from './components/ui/tooltip';
+import { capabilities } from './lib/capabilities';
 import { useLocale } from './lib/use-locale';
 import { AssetsPage } from './routes/assets';
 import { Home } from './routes/home';
@@ -13,17 +14,19 @@ import { ThemeDetailPage, ThemesGalleryPage } from './routes/themes';
 export function App() {
   return (
     <BrowserRouter basename={import.meta.env.BASE_URL}>
-      {/* One app-wide provider so adjacent tooltips group: after the first
-          opens, moving along a toolbar shows the rest instantly. */}
       <TooltipProvider delay={200}>
         <Routes>
-          {config.build.showSlideBrowser && (
+          {config.build.showSlideBrowser ? (
             <Route element={<HomeShell />}>
               <Route path="/" element={<Home />} />
-              <Route path="/themes" element={<ThemesGalleryPage />} />
-              <Route path="/themes/:themeId" element={<ThemeDetailPage />} />
-              <Route path="/assets" element={<AssetsPage />} />
+              {capabilities.themes && <Route path="/themes" element={<ThemesGalleryPage />} />}
+              {capabilities.themes && (
+                <Route path="/themes/:themeId" element={<ThemeDetailPage />} />
+              )}
+              {capabilities.assets && <Route path="/assets" element={<AssetsPage />} />}
             </Route>
+          ) : (
+            <Route path="/" element={<NotFound />} />
           )}
           <Route path="/s/:slideId" element={<Slide />} />
           <Route path="/s/:slideId/presenter" element={<Presenter />} />

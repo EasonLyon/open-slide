@@ -1,7 +1,7 @@
 export type Plural = { one: string; other: string };
 
 export type Locale = {
-  id: 'en' | 'zh-TW' | 'zh-CN' | 'ja';
+  id: 'en' | 'zh-TW' | 'zh-CN' | 'ja' | 'ms';
 
   common: {
     cancel: string;
@@ -23,6 +23,7 @@ export type Locale = {
     undo: string;
     redo: string;
     selected: string;
+    logout: string;
   };
 
   notFound: {
@@ -97,6 +98,20 @@ export type Locale = {
     toastFolderDeleteFailed: string;
     toastFolderReorderFailed: string;
     pickIcon: string;
+    collapseSidebar: string;
+    expandSidebar: string;
+    manageFolders: string;
+    manageFoldersDescription: string;
+    newRootFolder: string;
+    newSubfolder: string;
+    editFolder: string;
+    parentFolder: string;
+    rootLibrary: string;
+    moveFolderHint: string;
+    folderNotEmpty: string;
+    deleteFolderConfirm: string;
+    duplicateFolderName: string;
+    folderConflict: string;
   };
 
   slide: {
@@ -108,6 +123,10 @@ export type Locale = {
     agentDisconnectedTooltip: string;
     download: string;
     copyLink: string;
+    shareQr: string;
+    shareQrHint: string;
+    toastQrCopySuccess: string;
+    toastQrCopyFallback: string;
     moreActions: string;
     toastCopyLinkSuccess: string;
     toastCopyLinkFailed: string;

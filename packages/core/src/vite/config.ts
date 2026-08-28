@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import type { InlineConfig } from 'vite';
+import { type InlineConfig, searchForWorkspaceRoot } from 'vite';
 import { apiPlugin } from './api-plugin.ts';
 import { currentPlugin } from './current-plugin.ts';
 import { designPlugin } from './design-plugin.ts';
@@ -71,6 +71,7 @@ export async function createViteConfig(opts: CreateViteConfigOptions): Promise<I
   return {
     base: config.base ?? '/',
     root: APP_ROOT,
+    publicDir: path.resolve(userCwd, 'public'),
     configFile: false,
     envDir: userCwd,
     plugins: [
@@ -80,7 +81,13 @@ export async function createViteConfig(opts: CreateViteConfigOptions): Promise<I
       openSlidePlugin({ userCwd, config, coreVersion: CORE_VERSION }),
       themesPlugin({ userCwd, config }),
       designPlugin({ userCwd }),
-      apiPlugin({ userCwd, slidesDir, assetsDir, coreVersion: CORE_VERSION }),
+      apiPlugin({
+        userCwd,
+        slidesDir,
+        assetsDir,
+        foldersFile: config.foldersFile,
+        coreVersion: CORE_VERSION,
+      }),
       notesPlugin({ userCwd, slidesDir }),
       currentPlugin({ userCwd, slidesDir }),
     ],
@@ -131,7 +138,17 @@ export async function createViteConfig(opts: CreateViteConfigOptions): Promise<I
     server: {
       port: config.port ?? 5173,
       ...(config.allowedHosts !== undefined ? { allowedHosts: config.allowedHosts } : {}),
-      fs: { allow: [APP_ROOT, ...RUNTIME_ASSET_ROOTS, userCwd, slidesAbs, themesAbs, assetsAbs] },
+      fs: {
+        allow: [
+          searchForWorkspaceRoot(userCwd),
+          APP_ROOT,
+          ...RUNTIME_ASSET_ROOTS,
+          userCwd,
+          slidesAbs,
+          themesAbs,
+          assetsAbs,
+        ],
+      },
     },
     build: {
       outDir: path.resolve(userCwd, 'dist'),

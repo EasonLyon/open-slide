@@ -14,16 +14,52 @@ import { validateMutationRequest } from '../../http/request-guard.ts';
 import { type ApiContext, json, readBody } from './context.ts';
 
 // GET    /__folders            list manifest
-// POST   /__folders            create folder { name, icon }
+// POST   /__folders            create folder { name, icon, parentId? }
 // PUT    /__folders/assign     assign slide to folder { slideId, folderId | null }
-// PUT    /__folders/reorder    reorder folders { ids: string[] } (permutation)
-// PATCH  /__folders/:id        rename / re-icon folder { name?, icon? }
-// DELETE /__folders/:id        delete folder + drop its assignments
+// PUT    /__folders/reorder    reorder sibling folders { parentId, ids }
+// PATCH  /__folders/:id        update folder { name?, icon?, parentId? }
+// DELETE /__folders/:id        delete an empty folder
 
-type CreateFolderBody = { name?: unknown; icon?: unknown };
-type PatchFolderBody = { name?: unknown; icon?: unknown };
+type CreateFolderBody = { name?: unknown; icon?: unknown; parentId?: unknown };
+type PatchFolderBody = { name?: unknown; icon?: unknown; parentId?: unknown };
 type AssignFolderBody = { slideId?: unknown; folderId?: unknown };
-type ReorderFoldersBody = { ids?: unknown };
+type ReorderFoldersBody = { parentId?: unknown; ids?: unknown };
+
+function parentId(value: unknown): string | null | undefined {
+  if (value === null || value === undefined || value === '') return null;
+  return typeof value === 'string' && FOLDER_ID_RE.test(value) ? value : undefined;
+}
+
+function descendants(folders: Folder[], id: string): Set<string> {
+  const result = new Set<string>();
+  const visit = (parent: string) => {
+    for (const folder of folders.filter((candidate) => candidate.parentId === parent)) {
+      result.add(folder.id);
+      visit(folder.id);
+    }
+  };
+  visit(id);
+  return result;
+}
+
+function depthFor(folders: Folder[], parent: string | null): number {
+  let depth = 1;
+  let current = parent;
+  while (current) {
+    depth += 1;
+    current = folders.find((folder) => folder.id === current)?.parentId ?? null;
+  }
+  return depth;
+}
+
+function duplicateName(folders: Folder[], name: string, parent: string | null, except?: string) {
+  return folders.some(
+    (folder) =>
+      folder.id !== except &&
+      (folder.parentId ?? null) === parent &&
+      folder.name.localeCompare(name, undefined, { sensitivity: 'base' }) === 0,
+  );
+}
 
 export function registerFolderRoutes(server: ViteDevServer, ctx: ApiContext): void {
   server.middlewares.use('/__folders', async (req, res, next) => {
@@ -48,7 +84,22 @@ export function registerFolderRoutes(server: ViteDevServer, ctx: ApiContext): vo
         if (!icon) return json(res, 400, { error: 'invalid icon' });
 
         const manifest = await readManifest(ctx.manifestPath);
-        const folder: Folder = { id: newFolderId(), name, icon };
+        const parent = parentId(body.parentId);
+        if (parent === undefined) return json(res, 400, { error: 'invalid parentId' });
+        if (parent && !manifest.folders.some((folder) => folder.id === parent)) {
+          return json(res, 404, { error: 'parent not found' });
+        }
+        if (depthFor(manifest.folders, parent) > 4)
+          return json(res, 400, { error: 'folder nesting is too deep' });
+        if (duplicateName(manifest.folders, name, parent)) {
+          return json(res, 409, { error: 'duplicate folder name' });
+        }
+        const folder: Folder = {
+          id: newFolderId(),
+          name,
+          icon,
+          ...(parent ? { parentId: parent } : {}),
+        };
         manifest.folders.push(folder);
         await writeManifest(ctx.manifestPath, manifest);
         return json(res, 200, folder);
@@ -93,10 +144,17 @@ export function registerFolderRoutes(server: ViteDevServer, ctx: ApiContext): vo
         }
         const body = (await readBody(req)) as ReorderFoldersBody;
         const manifest = await readManifest(ctx.manifestPath);
-        const ids = validateReorder(body.ids, manifest.folders);
+        const parent = parentId(body.parentId);
+        if (parent === undefined) return json(res, 400, { error: 'invalid parentId' });
+        const siblings = manifest.folders.filter((folder) => (folder.parentId ?? null) === parent);
+        const ids = validateReorder(body.ids, siblings);
         if (!ids) return json(res, 400, { error: 'invalid ids' });
         const byId = new Map(manifest.folders.map((f) => [f.id, f]));
-        manifest.folders = ids.map((id) => byId.get(id) as Folder);
+        const siblingIds = new Set(ids);
+        let index = 0;
+        manifest.folders = manifest.folders.map((folder) =>
+          siblingIds.has(folder.id) ? (byId.get(ids[index++]) as Folder) : folder,
+        );
         await writeManifest(ctx.manifestPath, manifest);
         return json(res, 200, { ok: true });
       }
@@ -126,6 +184,24 @@ export function registerFolderRoutes(server: ViteDevServer, ctx: ApiContext): vo
             if (!icon) return json(res, 400, { error: 'invalid icon' });
             folder.icon = icon;
           }
+          if (body.parentId !== undefined) {
+            const parent = parentId(body.parentId);
+            if (parent === undefined) return json(res, 400, { error: 'invalid parentId' });
+            if (parent === id || descendants(manifest.folders, id).has(parent ?? '')) {
+              return json(res, 400, { error: 'invalid parentId' });
+            }
+            if (parent && !manifest.folders.some((candidate) => candidate.id === parent)) {
+              return json(res, 404, { error: 'parent not found' });
+            }
+            if (depthFor(manifest.folders, parent) > 4) {
+              return json(res, 400, { error: 'folder nesting is too deep' });
+            }
+            if (parent) folder.parentId = parent;
+            else delete folder.parentId;
+          }
+          if (duplicateName(manifest.folders, folder.name, folder.parentId ?? null, id)) {
+            return json(res, 409, { error: 'duplicate folder name' });
+          }
           await writeManifest(ctx.manifestPath, manifest);
           return json(res, 200, folder);
         }
@@ -136,13 +212,16 @@ export function registerFolderRoutes(server: ViteDevServer, ctx: ApiContext): vo
             return json(res, requestCheck.status, { error: requestCheck.error });
           }
           const manifest = await readManifest(ctx.manifestPath);
+          if (manifest.folders.some((folder) => folder.parentId === id)) {
+            return json(res, 409, { error: 'folder contains subfolders' });
+          }
+          if (Object.values(manifest.assignments).includes(id)) {
+            return json(res, 409, { error: 'folder contains slides' });
+          }
           const before = manifest.folders.length;
           manifest.folders = manifest.folders.filter((f) => f.id !== id);
           if (manifest.folders.length === before) {
             return json(res, 404, { error: 'folder not found' });
-          }
-          for (const [slideId, folderId] of Object.entries(manifest.assignments)) {
-            if (folderId === id) delete manifest.assignments[slideId];
           }
           await writeManifest(ctx.manifestPath, manifest);
           return json(res, 200, { ok: true });

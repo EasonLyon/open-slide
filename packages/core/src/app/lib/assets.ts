@@ -1,3 +1,4 @@
+import { builtAssetManifest } from 'virtual:open-slide/assets';
 import { useCallback, useEffect, useState } from 'react';
 import { changedSlideIds } from './slides';
 
@@ -163,6 +164,7 @@ export type UseAssetsResult = {
   assets: AssetEntry[];
   loading: boolean;
   available: boolean;
+  mutable: boolean;
   upload: (file: File, opts?: UploadOptions) => Promise<{ ok: boolean; status: number }>;
   rename: (from: string, to: string) => Promise<{ ok: boolean; status: number }>;
   remove: (name: string) => Promise<{ ok: boolean; status: number }>;
@@ -172,18 +174,27 @@ export type UseAssetsResult = {
 const NOOP_RESULT = { ok: false, status: 0 } as const;
 
 export function useAssets(slideId: string): UseAssetsResult {
-  const available = import.meta.env.DEV;
-  const [assets, setAssets] = useState<AssetEntry[]>([]);
-  const [loading, setLoading] = useState(available);
+  const builtAssets = builtAssetManifest[slideId] ?? [];
+  const mutable = import.meta.env.DEV && slideId !== '@library';
+  const available = mutable || builtAssets.length > 0 || slideId === '@library';
+  const [assets, setAssets] = useState<AssetEntry[]>(() => (mutable ? [] : builtAssets));
+  const [loading, setLoading] = useState(mutable);
 
   const refresh = useCallback(async () => {
-    if (!available) return;
+    if (!mutable) {
+      setAssets(builtAssetManifest[slideId] ?? []);
+      return;
+    }
     const next = await listAssets(slideId);
     setAssets(next);
-  }, [slideId]);
+  }, [mutable, slideId]);
 
   useEffect(() => {
-    if (!available) return;
+    if (!mutable) {
+      setAssets(builtAssetManifest[slideId] ?? []);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     listAssets(slideId)
@@ -199,10 +210,10 @@ export function useAssets(slideId: string): UseAssetsResult {
     return () => {
       cancelled = true;
     };
-  }, [slideId]);
+  }, [mutable, slideId]);
 
   useEffect(() => {
-    if (!available || !import.meta.hot) return;
+    if (!mutable || !import.meta.hot) return;
     const assetHandler = (data: { slideId?: string } | undefined) => {
       if (!data || data.slideId === slideId) {
         refresh().catch(() => {});
@@ -220,37 +231,37 @@ export function useAssets(slideId: string): UseAssetsResult {
       import.meta.hot?.off('open-slide:assets-changed', assetHandler);
       import.meta.hot?.off('open-slide:slide-changed', slideHandler);
     };
-  }, [slideId, refresh]);
+  }, [mutable, slideId, refresh]);
 
   const upload = useCallback(
     async (file: File, opts?: UploadOptions) => {
-      if (!available) return NOOP_RESULT;
+      if (!mutable) return NOOP_RESULT;
       const res = await uploadAsset(slideId, file, opts);
       if (res.ok) await refresh();
       return { ok: res.ok, status: res.status };
     },
-    [slideId, refresh],
+    [mutable, slideId, refresh],
   );
 
   const rename = useCallback(
     async (from: string, to: string) => {
-      if (!available) return NOOP_RESULT;
+      if (!mutable) return NOOP_RESULT;
       const res = await renameAsset(slideId, from, to);
       if (res.ok) await refresh();
       return { ok: res.ok, status: res.status };
     },
-    [slideId, refresh],
+    [mutable, slideId, refresh],
   );
 
   const remove = useCallback(
     async (name: string) => {
-      if (!available) return NOOP_RESULT;
+      if (!mutable) return NOOP_RESULT;
       const res = await deleteAsset(slideId, name);
       if (res.ok) await refresh();
       return { ok: res.ok, status: res.status };
     },
-    [slideId, refresh],
+    [mutable, slideId, refresh],
   );
 
-  return { assets, loading, available, upload, rename, remove, refresh };
+  return { assets, loading, available, mutable, upload, rename, remove, refresh };
 }

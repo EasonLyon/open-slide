@@ -47,4 +47,15 @@ describe('generateSlidesModule', () => {
       expect(code).not.toContain('推薦系統');
     });
   });
+
+  it('includes only allowlisted slides when an allowlist is provided', async () => {
+    await withSlidesRoot(async (root) => {
+      const files = [await writeSlide(root, 'approved'), await writeSlide(root, 'private')].sort();
+
+      const { code } = await generateSlidesModule(files, root, false, ['approved']);
+
+      expect(code).toContain('export const slideIds = ["approved"];');
+      expect(code).not.toContain('case "private"');
+    });
+  });
 });
